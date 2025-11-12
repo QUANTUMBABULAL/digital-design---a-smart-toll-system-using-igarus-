@@ -1,0 +1,128 @@
+// atc_system_tb.v
+// Testbench for atc_system using iverilog + GTKWave
+`timescale 1ns/1ps
+
+module atc_system_tb;
+    // DUT I/O
+    reg         clk;
+    reg         reset;
+    reg         vehicle_detected;
+    reg         rfid_read_valid;
+    reg  [7:0]  rfid_id;
+    reg  [1:0]  vehicle_type;
+
+    wire        barrier_open;
+    wire        toll_deducted;
+    wire [7:0]  account_balance_out;
+    wire [1:0]  display_status;
+
+    // Instantiate DUT
+    atc_system dut (
+        .clk(clk),
+        .reset(reset),
+        .vehicle_detected(vehicle_detected),
+        .rfid_read_valid(rfid_read_valid),
+        .rfid_id(rfid_id),
+        .vehicle_type(vehicle_type),
+        .barrier_open(barrier_open),
+        .toll_deducted(toll_deducted),
+        .account_balance_out(account_balance_out),
+        .display_status(display_status)
+    );
+
+    // Clock gen
+    parameter CLK_PERIOD = 10; // 100 MHz
+    initial begin
+        clk = 1'b0;
+        forever #(CLK_PERIOD/2) clk = ~clk;
+    end
+
+    // Helpers
+    task tick; begin @(posedge clk); #1; end endtask
+
+    task do_transaction(
+        input [7:0] id,
+        input [1:0] vtype,
+        input integer linger_cycles_after_pass
+    );
+    begin
+        // Vehicle arrives
+        vehicle_detected = 1;
+        rfid_id          = id;
+        vehicle_type     = vtype;
+        tick;
+
+        // RFID read pulse
+        rfid_read_valid = 1;
+        tick;
+        rfid_read_valid = 0;
+
+        // Allow a couple cycles in PASS/STOP
+        tick; tick;
+
+        // If PASS, keep it present for some cycles, then leave
+        repeat (linger_cycles_after_pass) tick;
+
+        // Vehicle leaves
+        vehicle_detected = 0;
+        tick; // EXIT -> IDLE
+        tick;
+    end
+    endtask
+
+    // Decode display for console
+    function [80*1:0] disp2str; input [1:0] s;
+        case (s)
+            2'b00: disp2str = "WAIT";
+            2'b01: disp2str = "PROC";
+            2'b10: disp2str = "PASS";
+            2'b11: disp2str = "STOP";
+            default: disp2str = "UNK ";
+        endcase
+    endfunction
+
+    // VCD dump
+    initial begin
+        $dumpfile("dump.vcd");
+        $dumpvars(0, atc_system_tb);
+    end
+
+    // Stimulus
+    initial begin
+        // Init
+        reset = 1; vehicle_detected = 0; rfid_read_valid = 0; rfid_id = 0; vehicle_type = 0;
+        $display("\n--- ATC Level-2 Testbench start ---\n");
+        tick;
+        reset = 0;
+        tick;
+
+        // 1) Car (01) with ID=10 (balance 120) → should PASS (toll 50) and write back 70
+        $display("\n[Case 1] Car, ID=10, expect PASS then balance=70");
+        do_transaction(8'd10, 2'b01, 1);
+        $display("  Balance now: %0d, Status=%s\n", account_balance_out, disp2str(display_status));
+
+        // 2) Truck (11) with ID=45 balance=20 → STOP (toll 120)
+        $display("\n[Case 2] Truck, ID=45, expect STOP");
+        do_transaction(8'd45, 2'b11, 1);
+        $display("  Balance now: %0d, Status=%s\n", account_balance_out, disp2str(display_status));
+
+        // 3) Vehicle leaves before RFID read
+        $display("\n[Case 3] Leaves before RFID read, expect IDLE reset");
+        vehicle_detected = 1; tick;
+        vehicle_detected = 0; tick;
+        $display("  Status=%s\n", disp2str(display_status));
+
+        // 4) Bike (00) with ID=21 balance=60 → PASS (toll 20) write back 40
+        $display("\n[Case 4] Bike, ID=21, expect PASS then balance=40");
+        do_transaction(8'd21, 2'b00, 2);
+        $display("  Balance now: %0d, Status=%s\n", account_balance_out, disp2str(display_status));
+
+        // 5) Repeat same Car ID=10 to confirm DB updated from 120→70 earlier
+        $display("\n[Case 5] Car again, ID=10, should PASS with new balance 70→20");
+        do_transaction(8'd10, 2'b01, 1);
+        $display("  Balance now: %0d, Status=%s\n", account_balance_out, disp2str(display_status));
+
+        $display("\n--- Simulation finished ---\n");
+        $finish;
+    end
+endmodule
